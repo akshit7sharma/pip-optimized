@@ -208,12 +208,32 @@ def _clean_url_path(path: str, is_local_path: bool) -> str:
     return "".join(cleaned_parts)
 
 
+# URLs that _ensure_quoted_url() would return unchanged, so that index pages
+# (almost entirely made of such URLs) skip the split/unquote/quote/unsplit
+# round trip. The path may only hold characters that quote() never escapes,
+# with no "%" for unquote() to decode and no "@" to split on; there is no
+# query, and the fragment, if any, is non-empty with no spaces or control
+# characters. http(s) URLs must have a plain netloc. file:/// URLs (no
+# authority, a single leading slash) are only included on POSIX, where
+# url2pathname()/pathname2url() reduce to unquote()/quote() for such paths.
+_FAST_PATH = r"/[A-Za-z0-9._~-][A-Za-z0-9._~/-]*"
+_FAST_FRAGMENT = r"(?:#[A-Za-z0-9._~!$&'()*+,;=:@%/?-]+)?"
+_already_quoted_url_re = re.compile(
+    r"(?:https?://[A-Za-z0-9._~!$&'()*+,;=:@%-]+(?:/[A-Za-z0-9._~/-]*)?"
+    + (rf"|file://{_FAST_PATH}" if os.name == "posix" else "")
+    + ")"
+    + _FAST_FRAGMENT
+)
+
+
 def _ensure_quoted_url(url: str) -> str:
     """
     Make sure a link is fully quoted.
     For example, if ' ' occurs in the URL, it will be replaced with "%20",
     and without double-quoting other characters.
     """
+    if _already_quoted_url_re.fullmatch(url):
+        return url
     # Split the URL into parts according to the general structure
     # `scheme://netloc/path?query#fragment`.
     result = urllib.parse.urlsplit(url)

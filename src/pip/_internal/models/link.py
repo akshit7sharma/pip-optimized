@@ -227,6 +227,16 @@ def _ensure_quoted_url(url: str) -> str:
     return ret
 
 
+# A last path segment that urljoin() treats as opaque: never "." or "..",
+# no ";" params, "?" query, "#" fragment, ":" scheme or characters that
+# urlsplit() strips.
+_plain_segment_re = re.compile(r"[A-Za-z0-9_~+!-][A-Za-z0-9._~+!-]*")
+# (base_url, directory part of a relative href) -> the urljoin() result for
+# that directory, or None when the shortcut does not apply. Index pages link
+# hundreds of files from the same directory, e.g. "../../packages/<file>".
+_joined_directories: dict[tuple[str, str], str | None] = {}
+
+
 def _absolute_link_url(base_url: str, url: str) -> str:
     """
     A faster implementation of urllib.parse.urljoin with a shortcut
@@ -234,8 +244,38 @@ def _absolute_link_url(base_url: str, url: str) -> str:
     """
     if url.startswith(("https://", "http://")):
         return url
-    else:
+    # Relative links that share a directory: join the directory once and
+    # append the file name (and fragment) to it. urljoin() resolves the
+    # directory segments the same way whatever the plain last segment is, so
+    # one real join per directory tells us whether "directory + name" is
+    # exactly what urljoin() returns for every other name in it.
+    head, hash_sep, fragment = url.partition("#")
+    directory, slash, name = head.rpartition("/")
+    if (
+        not slash
+        or not _plain_segment_re.fullmatch(name)
+        or (hash_sep and (not fragment or "\t" in fragment or "\r" in fragment
+                          or "\n" in fragment))
+    ):
         return urllib.parse.urljoin(base_url, url)
+    key = (base_url, directory)
+    try:
+        joined_directory = _joined_directories[key]
+    except KeyError:
+        pass
+    else:
+        if joined_directory is None:
+            return urllib.parse.urljoin(base_url, url)
+        return joined_directory + url[len(directory) + 1 :]
+    result = urllib.parse.urljoin(base_url, url)
+    tail = url[len(directory) + 1 :]
+    joined_directory = None
+    if result.endswith(tail) and result[: len(result) - len(tail)].endswith("/"):
+        joined_directory = result[: len(result) - len(tail)]
+    if len(_joined_directories) >= 4096:
+        _joined_directories.clear()
+    _joined_directories[key] = joined_directory
+    return result
 
 
 @functools.total_ordering
